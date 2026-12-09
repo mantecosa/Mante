@@ -19,7 +19,6 @@ import { WelcomeRulesModal } from './components/WelcomeRulesModal';
 import { DEMO_SIMULATED_TEAMMATES, normalizeTeamCode } from './data/demoData';
 import {
   fetchHomeBundle,
-  getRulesAcceptedPreference,
   setRulesAcceptedPreference,
   signOutPreview,
   type HomeBundle,
@@ -97,6 +96,14 @@ function savePlayerToBrowser(player: AuthUser | null) {
   }
 }
 
+function hasPendingOAuthSession(): boolean {
+  try {
+    return Boolean(localStorage.getItem('composio_pending_auth'));
+  } catch {
+    return false;
+  }
+}
+
 async function postComposioBridge(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
   const res = await fetch(COMPOSIO_FUNCTION_URL, {
     method: 'POST',
@@ -136,17 +143,14 @@ export default function App() {
   const [squads, setSquads] = useState<UserSquad[]>([]);
   const [activeView, setActiveView] = useState<AppRouteView>('home');
 
-  const [hasAcceptedRules, setHasAcceptedRules] = useState<boolean>(() =>
-    getRulesAcceptedPreference()
-  );
-  const [rulesModalOpen, setRulesModalOpen] = useState<boolean>(
-    () => !getRulesAcceptedPreference()
-  );
-  const [rulesModalMandatory, setRulesModalMandatory] = useState<boolean>(
-    () => !getRulesAcceptedPreference()
-  );
+  const [hasAcceptedRules, setHasAcceptedRules] = useState<boolean>(true);
+  const [rulesModalOpen, setRulesModalOpen] = useState<boolean>(false);
+  const [rulesModalMandatory, setRulesModalMandatory] = useState<boolean>(false);
 
   const [user, setUser] = useState<AuthUser | null>(() => loadSavedPlayer());
+  const [isVerifyingReturn, setIsVerifyingReturn] = useState<boolean>(() =>
+    !loadSavedPlayer() && hasPendingOAuthSession()
+  );
   const [pendingSetupAuth, setPendingSetupAuth] = useState<{
     userId: string;
     provider: OAuthProvider;
@@ -236,21 +240,11 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const openAuthFor = useCallback(
-    (action: PostAuthAction, hint?: string) => {
-      setPostAuthAction(action);
-      setAuthContextHint(hint ?? null);
-
-      if (!hasAcceptedRules) {
-        setRulesModalMandatory(true);
-        setRulesModalOpen(true);
-        return;
-      }
-
-      setAuthOpen(true);
-    },
-    [hasAcceptedRules]
-  );
+  const openAuthFor = useCallback((action: PostAuthAction, hint?: string) => {
+    setPostAuthAction(action);
+    setAuthContextHint(hint ?? null);
+    setAuthOpen(true);
+  }, []);
 
   const handleAcceptWelcomeRules = useCallback(() => {
     setRulesAcceptedPreference(true);
@@ -334,6 +328,7 @@ export default function App() {
       savePlayerToBrowser(nextUser);
       setUser(nextUser);
       setPendingSetupAuth(null);
+      setIsVerifyingReturn(false);
       setNicknameInput('');
       setNicknameError(null);
       setAuthOpen(false);
@@ -373,6 +368,7 @@ export default function App() {
 
       setAuthOpen(false);
       setAuthContextHint(null);
+      setIsVerifyingReturn(false);
       localStorage.removeItem('composio_pending_auth');
       localStorage.removeItem('composio_pending_provider');
       setPendingSetupAuth({ userId: composioUserId, provider });
@@ -395,17 +391,25 @@ export default function App() {
   );
 
   useEffect(() => {
+    let isCancelled = false;
+
     const checkPendingComposioConnection = async () => {
       const pendingUserId = localStorage.getItem('composio_pending_auth');
       const pendingProvider =
         (localStorage.getItem('composio_pending_provider') as OAuthProvider) || 'gmail';
-      if (!pendingUserId || user || pendingSetupAuth) return;
+      if (!pendingUserId || user || pendingSetupAuth) {
+        setIsVerifyingReturn(false);
+        return;
+      }
 
+      setIsVerifyingReturn(true);
       try {
         const data = await postComposioBridge({
           action: 'status',
           userId: pendingUserId,
         });
+        if (isCancelled) return;
+
         const items = Array.isArray(data.items) ? data.items : [];
         const activeAccount = items.find(
           (item: { status?: string }) => item.status === 'ACTIVE'
@@ -414,9 +418,12 @@ export default function App() {
         if (activeAccount) {
           setIsAuthLoading(false);
           await finalizeAuthenticatedSession(pendingUserId, pendingProvider);
+        } else {
+          setIsVerifyingReturn(false);
         }
       } catch (err) {
         console.error('Error verificando estado de Composio:', err);
+        if (!isCancelled) setIsVerifyingReturn(false);
       }
     };
 
@@ -431,6 +438,7 @@ export default function App() {
     void checkPendingComposioConnection();
 
     return () => {
+      isCancelled = true;
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
@@ -438,7 +446,7 @@ export default function App() {
 
   const handleContinueWithProvider = useCallback(
     async (provider: OAuthProvider) => {
-      if (!hasAcceptedRules || !isInviteAuthorized) return;
+      if (!isInviteAuthorized) return;
 
       setIsAuthLoading(true);
       try {
@@ -459,6 +467,7 @@ export default function App() {
 
         localStorage.setItem('composio_pending_auth', composioUserId);
         localStorage.setItem('composio_pending_provider', provider);
+        setIsVerifyingReturn(true);
         setAuthContextHint(
           `Completá el inicio de sesión en ${
             provider === 'gmail' ? 'Google' : 'Outlook'
@@ -474,9 +483,10 @@ export default function App() {
         console.error('Error conectando con Composio:', error);
         setAuthContextHint(`Error al conectar con Composio: ${msg}`);
         setIsAuthLoading(false);
+        setIsVerifyingReturn(false);
       }
     },
-    [hasAcceptedRules, isInviteAuthorized]
+    [isInviteAuthorized]
   );
 
   const handleSignOut = useCallback(async () => {
@@ -486,6 +496,7 @@ export default function App() {
     localStorage.removeItem('composio_pending_provider');
     setUser(null);
     setPendingSetupAuth(null);
+    setIsVerifyingReturn(false);
     setIsInviteAuthorized(false);
     setSquadModalOpen(false);
     setSoloRegistration(null);
@@ -767,6 +778,34 @@ export default function App() {
         onAcceptAndContinue={handleAcceptWelcomeRules}
         onCloseReview={() => setRulesModalOpen(false)}
       />
+
+      {isVerifyingReturn && !pendingSetupAuth && !user && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 backdrop-blur-md"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="glass-panel flex w-full max-w-sm flex-col items-center rounded-3xl p-7 text-center space-y-4">
+            <div className="relative flex h-14 w-14 items-center justify-center">
+              <span className="absolute inset-0 animate-spin rounded-full border-2 border-orange-500/25 border-t-orange-500" />
+              <span className="font-display text-sm font-extrabold tracking-wider text-orange-400">
+                FF
+              </span>
+            </div>
+            <div className="space-y-1">
+              <p className="font-display text-xs font-bold tracking-[0.22em] text-orange-400">
+                COMPOSIO FF
+              </p>
+              <h2 className="font-display text-xl font-extrabold text-white">
+                VERIFICANDO TU CUENTA
+              </h2>
+              <p className="text-xs leading-relaxed text-zinc-400">
+                Preparando tu perfil de jugador...
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingSetupAuth && (
         <div
