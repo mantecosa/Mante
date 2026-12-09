@@ -21,7 +21,6 @@ import {
   fetchHomeBundle,
   getRulesAcceptedPreference,
   setRulesAcceptedPreference,
-  signInWithGooglePreview,
   signOutPreview,
   type HomeBundle,
 } from './services/arenaService';
@@ -66,6 +65,37 @@ type PostAuthAction =
   | 'open-solo-modal';
 
 const COMPOSIO_FUNCTION_URL = '/.netlify/functions/composio';
+const PLAYER_STORAGE_KEY = 'mante_player_profile_v1';
+
+function loadSavedPlayer(): AuthUser | null {
+  try {
+    const raw = localStorage.getItem(PLAYER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthUser;
+    if (parsed && typeof parsed.id === 'string' && typeof parsed.name === 'string') {
+      return { ...parsed, avatarUrl: undefined };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function savePlayerToBrowser(player: AuthUser | null) {
+  try {
+    if (!player) {
+      localStorage.removeItem(PLAYER_STORAGE_KEY);
+      return;
+    }
+    const cleanProfile: AuthUser = {
+      ...player,
+      avatarUrl: undefined,
+    };
+    localStorage.setItem(PLAYER_STORAGE_KEY, JSON.stringify(cleanProfile));
+  } catch {
+    // Ignorar si el navegador bloquea storage
+  }
+}
 
 async function postComposioBridge(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
   const res = await fetch(COMPOSIO_FUNCTION_URL, {
@@ -116,7 +146,14 @@ export default function App() {
     () => !getRulesAcceptedPreference()
   );
 
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(() => loadSavedPlayer());
+  const [pendingSetupAuth, setPendingSetupAuth] = useState<{
+    userId: string;
+    provider: OAuthProvider;
+  } | null>(null);
+  const [nicknameInput, setNicknameInput] = useState('');
+  const [nicknameError, setNicknameError] = useState<string | null>(null);
+
   const [isInviteAuthorized, setIsInviteAuthorized] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authContextHint, setAuthContextHint] = useState<string | null>(null);
@@ -279,27 +316,26 @@ export default function App() {
     [user, userSquad, openAuthFor, navigateView]
   );
 
-  const finalizeAuthenticatedSession = useCallback(
-    async (composioUserId: string, provider: OAuthProvider) => {
-      const baseUser = await signInWithGooglePreview();
-
-      try {
-        const inboxData = await postComposioBridge({
-          action: 'fetch_emails',
-          provider,
-          userId: composioUserId,
-          maxResults: 10,
-        });
-        console.log(`Bandeja de entrada (${provider}):`, inboxData);
-      } catch (err) {
-        console.error('Error al consultar bandeja en Composio:', err);
-      }
-
+  const completePlayerProfile = useCallback(
+    (composioUserId: string, provider: OAuthProvider, chosenName: string) => {
+      const cleanName = chosenName.trim();
       const nextUser: AuthUser = {
-        ...baseUser,
         id: composioUserId,
-      };
+        name: cleanName,
+        email:
+          provider === 'outlook'
+            ? `${cleanName.toLowerCase().replace(/\s+/g, '')}@outlook.com`
+            : `${cleanName.toLowerCase().replace(/\s+/g, '')}@gmail.com`,
+        avatarUrl: undefined,
+        accentColor: '#F97316',
+        providerLabel: provider === 'outlook' ? 'Outlook' : 'Gmail',
+      } as AuthUser;
+
+      savePlayerToBrowser(nextUser);
       setUser(nextUser);
+      setPendingSetupAuth(null);
+      setNicknameInput('');
+      setNicknameError(null);
       setAuthOpen(false);
       setAuthContextHint(null);
       localStorage.removeItem('composio_pending_auth');
@@ -316,12 +352,54 @@ export default function App() {
     [postAuthAction, navigateView]
   );
 
+  const finalizeAuthenticatedSession = useCallback(
+    async (composioUserId: string, provider: OAuthProvider) => {
+      try {
+        await postComposioBridge({
+          action: 'fetch_emails',
+          provider,
+          userId: composioUserId,
+          maxResults: 5,
+        });
+      } catch (err) {
+        console.error('Error al consultar bandeja en Composio:', err);
+      }
+
+      const existing = loadSavedPlayer();
+      if (existing && existing.id === composioUserId && existing.name) {
+        completePlayerProfile(composioUserId, provider, existing.name);
+        return;
+      }
+
+      setAuthOpen(false);
+      setAuthContextHint(null);
+      localStorage.removeItem('composio_pending_auth');
+      localStorage.removeItem('composio_pending_provider');
+      setPendingSetupAuth({ userId: composioUserId, provider });
+    },
+    [completePlayerProfile]
+  );
+
+  const handleConfirmNickname = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!pendingSetupAuth) return;
+      const trimmed = nicknameInput.trim();
+      if (trimmed.length < 3) {
+        setNicknameError('Ingresá un nombre de jugador de al menos 3 caracteres.');
+        return;
+      }
+      completePlayerProfile(pendingSetupAuth.userId, pendingSetupAuth.provider, trimmed);
+    },
+    [pendingSetupAuth, nicknameInput, completePlayerProfile]
+  );
+
   useEffect(() => {
     const checkPendingComposioConnection = async () => {
       const pendingUserId = localStorage.getItem('composio_pending_auth');
       const pendingProvider =
         (localStorage.getItem('composio_pending_provider') as OAuthProvider) || 'gmail';
-      if (!pendingUserId || user) return;
+      if (!pendingUserId || user || pendingSetupAuth) return;
 
       try {
         const data = await postComposioBridge({
@@ -356,7 +434,7 @@ export default function App() {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [user, finalizeAuthenticatedSession]);
+  }, [user, pendingSetupAuth, finalizeAuthenticatedSession]);
 
   const handleContinueWithProvider = useCallback(
     async (provider: OAuthProvider) => {
@@ -403,9 +481,11 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     await signOutPreview();
+    savePlayerToBrowser(null);
     localStorage.removeItem('composio_pending_auth');
     localStorage.removeItem('composio_pending_provider');
     setUser(null);
+    setPendingSetupAuth(null);
     setIsInviteAuthorized(false);
     setSquadModalOpen(false);
     setSoloRegistration(null);
@@ -444,7 +524,7 @@ export default function App() {
             playerId: user.id,
             name: user.name,
             country: payload.country,
-            avatarUrl: user.avatarUrl,
+            avatarUrl: undefined,
             accentColor: user.accentColor,
             role: 'captain',
             slotStatus: 'Ocupado',
@@ -473,7 +553,7 @@ export default function App() {
                 playerId: user.id,
                 name: user.name,
                 country: payload.country,
-                avatarUrl: user.avatarUrl,
+                avatarUrl: undefined,
                 accentColor: user.accentColor,
                 role: 'member' as const,
                 slotStatus: 'Ocupado' as const,
@@ -688,6 +768,61 @@ export default function App() {
         onCloseReview={() => setRulesModalOpen(false)}
       />
 
+      {pendingSetupAuth && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleConfirmNickname}
+            className="glass-panel relative w-full max-w-md rounded-3xl p-6 sm:p-7 space-y-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-orange-500/40 bg-orange-500/15 font-display text-lg font-extrabold text-orange-400">
+                FF
+              </div>
+              <div>
+                <p className="font-display text-xs font-bold tracking-[0.2em] text-orange-400">
+                  COMPOSIO FF
+                </p>
+                <h2 className="font-display text-2xl font-extrabold text-white">
+                  ELEGÍ TU NOMBRE
+                </h2>
+              </div>
+            </div>
+
+            <p className="text-sm leading-relaxed text-zinc-300">
+              Correo verificado correctamente. Ingresá el nombre de jugador con el que vas a aparecer en los torneos:
+            </p>
+
+            <input
+              type="text"
+              maxLength={24}
+              autoFocus
+              value={nicknameInput}
+              onChange={(e) => {
+                setNicknameInput(e.target.value);
+                if (nicknameError) setNicknameError(null);
+              }}
+              placeholder="Ej: GhostArg, ViperFF..."
+              className="h-12 w-full rounded-xl border border-white/[0.14] bg-black/60 px-4 text-sm text-white placeholder:text-zinc-500 focus:border-orange-500/80 focus:outline-none"
+            />
+
+            {nicknameError && (
+              <p className="text-xs font-semibold text-red-300">{nicknameError}</p>
+            )}
+
+            <button
+              type="submit"
+              className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-gradient-to-r from-orange-500 via-orange-500 to-amber-500 px-5 text-sm font-extrabold tracking-wider text-zinc-950 shadow-[0_14px_30px_-8px_rgba(249,115,22,0.52)] transition-all hover:brightness-105"
+            >
+              GUARDAR Y ENTRAR
+            </button>
+          </form>
+        </div>
+      )}
+
       <Suspense fallback={null}>
         {authOpen && (
           <GoogleAuthModal
@@ -736,4 +871,4 @@ export default function App() {
       </Suspense>
     </AppShell>
   );
-    }
+}
