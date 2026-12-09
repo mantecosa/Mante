@@ -3,8 +3,11 @@ const AUTH_CONFIGS = {
   outlook: "ac_UrmpokHR_rBT",
 };
 
-export const handler = async (event) => {
-  const headers = { "Content-Type": "application/json" };
+exports.handler = async (event) => {
+  const headers = {
+    "Content-Type": "application/json",
+    "Access-Control-Allow-Origin": "*",
+  };
 
   try {
     const body = event.body ? JSON.parse(event.body) : {};
@@ -19,7 +22,6 @@ export const handler = async (event) => {
       };
     }
 
-    // 1. Iniciar conexión OAuth (Gmail o Outlook)
     if (action === "connect") {
       const authConfigId = AUTH_CONFIGS[provider] || AUTH_CONFIGS.gmail;
 
@@ -38,22 +40,28 @@ export const handler = async (event) => {
         }),
       });
 
-      const data = await res.json();
-      return { statusCode: res.status, headers, body: JSON.stringify(data) };
+      const text = await res.text();
+      return {
+        statusCode: res.status,
+        headers,
+        body: text || JSON.stringify({ error: "Respuesta vacía de Composio" }),
+      };
     }
 
-    // 2. Verificar si el usuario ya completó la autorización (status === 'ACTIVE')
     if (action === "status") {
       const res = await fetch(
         `https://backend.composio.dev/api/v3/connected_accounts?user_ids=${encodeURIComponent(userId)}`,
         { headers: { "x-api-key": apiKey } }
       );
 
-      const data = await res.json();
-      return { statusCode: res.status, headers, body: JSON.stringify(data) };
+      const text = await res.text();
+      return {
+        statusCode: res.status,
+        headers,
+        body: text || JSON.stringify({ items: [] }),
+      };
     }
 
-    // 3. Leer bandeja de entrada (Gmail o Outlook)
     if (action === "fetch_emails") {
       const toolSlug =
         provider === "outlook" ? "OUTLOOK_LIST_MESSAGES" : "GMAIL_FETCH_EMAILS";
@@ -77,8 +85,12 @@ export const handler = async (event) => {
         }
       );
 
-      const data = await res.json();
-      return { statusCode: res.status, headers, body: JSON.stringify(data) };
+      const text = await res.text();
+      return {
+        statusCode: res.status,
+        headers,
+        body: text || JSON.stringify({ items: [] }),
+      };
     }
 
     return {
