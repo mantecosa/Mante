@@ -3,7 +3,7 @@ const AUTH_CONFIGS = {
   outlook: "ac_UrmpokHR_rBT",
 };
 
-exports.handler = async (event) => {
+export const handler = async (event) => {
   const headers = {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
