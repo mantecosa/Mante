@@ -1,4 +1,8 @@
+[functions]
+  directory = "netlify/functions"
+
 [[redirects]]
   from = "/api/composio"
   to = "/.netlify/functions/composio"
   status = 200
+  force = true
