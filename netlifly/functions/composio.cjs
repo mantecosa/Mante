@@ -9,6 +9,10 @@ exports.handler = async (event) => {
     "Access-Control-Allow-Origin": "*",
   };
 
+  if (event.httpMethod === "OPTIONS") {
+    return { statusCode: 204, headers, body: "" };
+  }
+
   try {
     const body = event.body ? JSON.parse(event.body) : {};
     const { action, provider = "gmail", userId, callbackUrl, maxResults = 15 } = body;
@@ -44,7 +48,7 @@ exports.handler = async (event) => {
       return {
         statusCode: res.status,
         headers,
-        body: text || JSON.stringify({ error: "Respuesta vacía de Composio" }),
+        body: text || JSON.stringify({ error: `Composio respondió vacío (${res.status})` }),
       };
     }
 
@@ -102,7 +106,7 @@ exports.handler = async (event) => {
     return {
       statusCode: 500,
       headers,
-      body: JSON.stringify({ error: err.message }),
+      body: JSON.stringify({ error: err.message || "Error interno en función" }),
     };
   }
 };
