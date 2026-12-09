@@ -65,6 +65,30 @@ type PostAuthAction =
   | 'open-squad-modal'
   | 'open-solo-modal';
 
+const COMPOSIO_FUNCTION_URL = '/.netlify/functions/composio';
+
+async function postComposioBridge(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const res = await fetch(COMPOSIO_FUNCTION_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const rawText = await res.text();
+  let data: Record<string, unknown> = {};
+  try {
+    data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+  } catch {
+    throw new Error(`Respuesta inválida (${res.status}): ${rawText.slice(0, 120)}`);
+  }
+
+  if (!res.ok) {
+    throw new Error(String(data?.message || data?.error || `Error HTTP ${res.status}`));
+  }
+
+  return data;
+}
+
 export default function App() {
   const [bundle, setBundle] = useState<HomeBundle | null>(null);
   const [squads, setSquads] = useState<UserSquad[]>([]);
@@ -243,27 +267,18 @@ export default function App() {
     [user, userSquad, openAuthFor, navigateView]
   );
 
-  // Lee la bandeja de entrada real desde Composio y activa la sesión del jugador
   const finalizeAuthenticatedSession = useCallback(
     async (composioUserId: string, provider: OAuthProvider) => {
       const baseUser = await signInWithGooglePreview();
 
-      // Consulta inicial a la bandeja de entrada para verificar lectura en Composio
       try {
-        const inboxRes = await fetch('/api/composio', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'fetch_emails',
-            provider,
-            userId: composioUserId,
-            maxResults: 10,
-          }),
+        const inboxData = await postComposioBridge({
+          action: 'fetch_emails',
+          provider,
+          userId: composioUserId,
+          maxResults: 10,
         });
-        if (inboxRes.ok) {
-          const inboxData = await inboxRes.json();
-          console.log(`Bandeja de entrada (${provider}):`, inboxData);
-        }
+        console.log(`Bandeja de entrada (${provider}):`, inboxData);
       } catch (err) {
         console.error('Error al consultar bandeja en Composio:', err);
       }
@@ -289,7 +304,6 @@ export default function App() {
     [postAuthAction, navigateView]
   );
 
-  // Detecta cuando el jugador regresa de autorizar su cuenta en Google o Microsoft
   useEffect(() => {
     const checkPendingComposioConnection = async () => {
       const pendingUserId = localStorage.getItem('composio_pending_auth');
@@ -298,19 +312,14 @@ export default function App() {
       if (!pendingUserId || user) return;
 
       try {
-        const res = await fetch('/api/composio', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'status',
-            userId: pendingUserId,
-          }),
+        const data = await postComposioBridge({
+          action: 'status',
+          userId: pendingUserId,
         });
-        if (!res.ok) return;
-        const data = await res.json();
-        const activeAccount = Array.isArray(data.items)
-          ? data.items.find((item: { status?: string }) => item.status === 'ACTIVE')
-          : null;
+        const items = Array.isArray(data.items) ? data.items : [];
+        const activeAccount = items.find(
+          (item: { status?: string }) => item.status === 'ACTIVE'
+        );
 
         if (activeAccount) {
           setIsAuthLoading(false);
@@ -337,7 +346,6 @@ export default function App() {
     };
   }, [user, finalizeAuthenticatedSession]);
 
-  // Inicia el flujo OAuth real para Gmail o Outlook a través de /api/composio
   const handleContinueWithProvider = useCallback(
     async (provider: OAuthProvider) => {
       if (!hasAcceptedRules || !isInviteAuthorized) return;
@@ -347,23 +355,14 @@ export default function App() {
         const composioUserId = `player_${Date.now()}`;
         localStorage.setItem('composio_user_id', composioUserId);
 
-        const res = await fetch('/api/composio', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'connect',
-            provider,
-            userId: composioUserId,
-            callbackUrl: window.location.href,
-          }),
+        const data = await postComposioBridge({
+          action: 'connect',
+          provider,
+          userId: composioUserId,
+          callbackUrl: window.location.href,
         });
 
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data?.message || data?.error || `Error HTTP ${res.status}`);
-        }
-
-        const authUrl = data.redirect_url || data.redirectUrl;
+        const authUrl = (data.redirect_url || data.redirectUrl) as string | undefined;
         if (!authUrl) {
           throw new Error('Composio no devolvió URL de redirección.');
         }
@@ -725,4 +724,4 @@ export default function App() {
       </Suspense>
     </AppShell>
   );
-}
+  }
