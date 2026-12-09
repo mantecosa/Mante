@@ -29,18 +29,16 @@ export const handler = async (event) => {
     if (action === "connect") {
       const authConfigId = AUTH_CONFIGS[provider] || AUTH_CONFIGS.gmail;
 
-      const res = await fetch("https://backend.composio.dev/api/v3/connected_accounts", {
+      const res = await fetch("https://backend.composio.dev/api/v3/connected_accounts/link", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-api-key": apiKey,
         },
         body: JSON.stringify({
-          auth_config: { id: authConfigId },
-          connection: {
-            user_id: userId,
-            callback_url: callbackUrl,
-          },
+          auth_config_id: authConfigId,
+          user_id: userId,
+          callback_url: callbackUrl,
         }),
       });
 
