@@ -1,0 +1,6 @@
+{
+  "name": "ARENA FF",
+  "description": "Plataforma competitiva para organizar y disputar torneos de Free Fire.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
