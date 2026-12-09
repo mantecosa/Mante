@@ -83,7 +83,19 @@ async function postComposioBridge(payload: Record<string, unknown>): Promise<Rec
   }
 
   if (!res.ok) {
-    throw new Error(String(data?.message || data?.error || `Error HTTP ${res.status}`));
+    const errField = data?.error;
+    const nestedMessage =
+      typeof errField === 'object' && errField !== null && 'message' in errField
+        ? String((errField as { message?: unknown }).message)
+        : typeof errField === 'string'
+          ? errField
+          : null;
+
+    throw new Error(
+      nestedMessage ||
+        (data?.message ? String(data.message) : null) ||
+        `HTTP ${res.status}: ${rawText.slice(0, 180)}`
+    );
   }
 
   return data;
@@ -724,4 +736,4 @@ export default function App() {
       </Suspense>
     </AppShell>
   );
-  }
+    }
